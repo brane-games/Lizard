@@ -1055,6 +1055,11 @@ namespace Lizard.Logic.Search
 
         private static short AdjustEval(SearchThread thread, int us, short rawEval)
         {
+            if(thread == null)
+            {
+                return rawEval;
+            }
+
             Position pos = thread.RootPosition;
 
             var pch = thread.History.PawnCorrection[pos, us] / CorrectionGrain;
