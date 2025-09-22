@@ -463,7 +463,14 @@ namespace Lizard.Logic.NN
                     {
                         StateInfo* prev = curr;
                         curr++;
-                        UpdateSingle(prev->Accumulator, curr->Accumulator, perspective);
+                        try
+                        {
+                            UpdateSingle(prev->Accumulator, curr->Accumulator, perspective);
+                        }
+                        catch (Exception e)
+                        {
+
+                        }
                     }
                 }
 
