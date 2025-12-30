@@ -50,7 +50,7 @@ namespace Lizard.Logic.Util
                     Array.Resize(ref buffer, bytesRead);
                 }
 
-                Span<BulletFormatEntry> entries = MemoryMarshal.Cast<byte, BulletFormatEntry>(buffer);
+                Span<BulletFormatEntry> entries = MemoryMarshal.Cast<byte, BulletFormatEntry>(buffer.AsSpan());
                 for (int i = 0; i < entries.Length; i++)
                 {
                     fixed (byte* b = entries[i]._pad)
@@ -103,7 +103,7 @@ namespace Lizard.Logic.Util
                 if (InputQueue.TryDequeue(out byte[] data))
                 {
                     QueueSignal.Release();
-                    Span<BulletFormatEntry> entries = MemoryMarshal.Cast<byte, BulletFormatEntry>(data);
+                    Span<BulletFormatEntry> entries = MemoryMarshal.Cast<byte, BulletFormatEntry>(data.AsSpan());
 
                     pos.LoadFromFEN(InitialFEN);
 
