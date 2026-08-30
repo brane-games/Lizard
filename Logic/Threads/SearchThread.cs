@@ -256,7 +256,13 @@ namespace Lizard.Logic.Threads
             {
                 Monitor.Enter(_Mutex);
                 Searching = false;
-                _SearchCond.Pulse();
+
+                //  Broadcast rather than signal here. More than one thread can be blocked in
+                //  WaitForThreadFinished at the same time (for example a caller stopping the previous
+                //  search while another is in StartSearch waiting to begin the next one), and a single
+                //  Pulse only releases one of them. The rest would block forever, since this is the
+                //  only place that reports the thread going idle.
+                _SearchCond.PulseAll();
 
                 while (!Searching)
                 {
@@ -305,7 +311,12 @@ namespace Lizard.Logic.Threads
             AssocPool.StartThreads();  //  Start other threads (if any)
             this.Search();              //  Make this thread begin searching
 
-            while (!AssocPool.StopThreads && AssocPool.SharedInfo.IsInfinite) { }
+            //  An infinite search stays here until it is told to stop. Sleep instead of spinning,
+            //  otherwise this thread pins a core for the entire time the search sits at max depth.
+            while (!AssocPool.StopThreads && AssocPool.SharedInfo.IsInfinite)
+            {
+                Thread.Sleep(1);
+            }
 
             //  When the main thread is done, prevent the other threads from searching any deeper
             AssocPool.StopThreads = true;

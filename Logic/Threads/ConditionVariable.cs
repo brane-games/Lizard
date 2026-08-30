@@ -38,6 +38,35 @@
         }
 
         /// <summary>
+        /// Releases the semaphore once for every thread that is currently waiting on it.
+        /// <para></para>
+        /// This is similar to pthread_cond_broadcast for the Linux inclined.
+        /// <para></para>
+        /// <see cref="Pulse"/> only ever releases the semaphore a single time, so if more than one thread
+        /// is waiting then all but one of them stay blocked until something else signals. When several
+        /// threads wait on the same predicate (for example two callers of
+        /// <see cref="SearchThread.WaitForThreadFinished"/> racing the end of a single search) that lost
+        /// wakeup never arrives and the losers block forever, because <see cref="Wait"/> has no timeout.
+        /// <para></para>
+        /// Releasing more permits than there are waiters is harmless: the extras are handed out as
+        /// spurious wakeups, and every caller of <see cref="Wait"/> re-checks its predicate in a loop.
+        /// </summary>
+        public void PulseAll()
+        {
+            int count;
+
+            lock (waitersLock)
+            {
+                count = waiters;
+            }
+
+            if (count > 0)
+            {
+                sema.Release(count);
+            }
+        }
+
+        /// <summary>
         /// Releases the lock on <paramref name="mutex"/>, blocks on the condition, 
         /// and finally reacquires the lock on <paramref name="mutex"/> before returning.
         /// <para></para>
