@@ -29,7 +29,7 @@ namespace Lizard.Properties {
         private static global::System.Globalization.CultureInfo resourceCulture;
         
         [global::System.Diagnostics.CodeAnalysis.SuppressMessageAttribute("Microsoft.Performance", "CA1811:AvoidUncalledPrivateCode")]
-        internal Resources() {
+        public Resources() {
         }
         
         /// <summary>
@@ -57,16 +57,6 @@ namespace Lizard.Properties {
             }
             set {
                 resourceCulture = value;
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized resource of type System.Byte[].
-        /// </summary>
-        public static byte[] net_009_250 {
-            get {
-                object obj = ResourceManager.GetObject("net-009-250", resourceCulture);
-                return ((byte[])(obj));
             }
         }
     }
