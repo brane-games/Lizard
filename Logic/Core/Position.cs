@@ -50,6 +50,89 @@ namespace Lizard.Logic.Core
         public StateInfo* State;
         public StateInfo* NextState => (State + 1);
 
+        /// <summary>
+        /// The block of <see cref="Accumulator"/>s owned by this position, or null if it doesn't update NNUE.
+        /// The search thread keeps a copy of this and of <see cref="StartingState"/> so it can tell if either was overwritten.
+        /// </summary>
+        public Accumulator* AccumulatorBlock => _accumulatorBlock;
+
+        /// <summary>
+        /// The number of plies <see cref="State"/> is above <see cref="StartingState"/>, which during a search is the
+        /// number of moves (and null moves) made since the root. Only meaningful if <see cref="State"/> is in range.
+        /// </summary>
+        public long StateDepth => State - StartingState;
+
+        /// <summary>
+        /// True if this position still points at the state and accumulator blocks it was created with.
+        /// </summary>
+        public bool StateBlockIntact(StateInfo* expectedStart, Accumulator* expectedAccumulators)
+        {
+            return StartingState == expectedStart
+                && EndState == expectedStart + (StateStackSize - 1)
+                && _accumulatorBlock == expectedAccumulators;
+        }
+
+        /// <summary>
+        /// Throws an <see cref="EngineStateCorruptedException"/> unless <see cref="State"/> points into this position's
+        /// state stack with room for one more state, and <see cref="ToMove"/> is a real color.
+        /// <para></para>
+        /// Every read through <see cref="State"/> is a raw pointer dereference, so a bad value here is an access violation
+        /// that kills the process. Checking first makes it a catchable exception instead.
+        /// </summary>
+        [MethodImpl(Inline)]
+        private void GuardState(string where)
+        {
+            if (State < StartingState || State >= EndState || (uint)ToMove > Color.Black)
+            {
+                ThrowCorrupted(where, "state out of range");
+            }
+        }
+
+        /// <summary>
+        /// Called at the start of every search node, before anything is read through <see cref="State"/>.
+        /// <para></para>
+        /// The guards in <see cref="MakeMove"/> and <see cref="IsLegal(in Move)"/> alone are too late: a node reads
+        /// the check, king and history information out of <see cref="State"/> (cycle detection, move generation)
+        /// before it gets to either, and with a bad pointer those reads are the access violation.
+        /// </summary>
+        [MethodImpl(Inline)]
+        public void GuardNode(string where)
+        {
+            GuardState(where);
+
+            //  Move generation indexes attack tables with the king squares before IsLegal is reached.
+            if ((uint)State->KingSquares[White] >= 64 || (uint)State->KingSquares[Black] >= 64)
+            {
+                ThrowBadKings(where, State->KingSquares[White], State->KingSquares[Black]);
+            }
+        }
+
+        [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void ThrowIllegalMove(Move move)
+        {
+            int from = move.From, to = move.To;
+            ThrowCorrupted(nameof(MakeMove), $"illegal move {move.ToString()}: piece={bb.GetPieceAtIndex(from)} " +
+                                             $"color={bb.GetColorAtIndex(from)} captured={bb.GetPieceAtIndex(to)}");
+        }
+
+        [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void ThrowBadKings(string where, int firstKing, int secondKing)
+        {
+            ThrowCorrupted(where, $"bad king squares {firstKing}/{secondKing}");
+        }
+
+        [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void ThrowCorrupted(string where, string reason)
+        {
+            //  Only plain fields are read here. Anything that goes through State could itself fault.
+            EngineStateCorruptedException.Throw("Position." + where,
+                $"{reason}; stateDepth={(long)(State - StartingState)}; gamePly={GamePly}; toMove={ToMove}; " +
+                $"state=0x{(ulong)State:X}; startingState=0x{(ulong)StartingState:X}; endState=0x{(ulong)EndState:X}");
+        }
+
         private readonly Accumulator* _accumulatorBlock;
 
 
@@ -225,6 +308,19 @@ namespace Lizard.Logic.Core
         /// <param name="move">The move to make, which needs to be a legal move or strange things might happen.</param>
         public void MakeMove(Move move)
         {
+            //  Checked before anything is written, so a failure leaves the position exactly as it was.
+            //  The asserts further down cover the same ground but are compiled out of release builds, and
+            //  NNUE.MakeMove below already indexes the network weights with these pieces.
+            GuardState(nameof(MakeMove));
+            {
+                int guardFrom = move.From;
+                int guardPiece = bb.GetPieceAtIndex(guardFrom);
+                if ((uint)guardPiece > King || bb.GetColorAtIndex(guardFrom) != ToMove || bb.GetPieceAtIndex(move.To) == King)
+                {
+                    ThrowIllegalMove(move);
+                }
+            }
+
             //  Copy everything except the pointer to the accumulator, which should never change.
             //  The data within the accumulator will be copied, but each state needs its own pointer to its own accumulator.
             Unsafe.CopyBlock(NextState, State, (uint)StateInfo.StateCopySize);
@@ -386,6 +482,12 @@ namespace Lizard.Logic.Core
 
         public void UnmakeMove(Move move)
         {
+            //  There must be a state below this one to go back to.
+            if (State <= StartingState || State >= EndState || (uint)ToMove > Color.Black)
+            {
+                ThrowCorrupted(nameof(UnmakeMove), "nothing to unmake");
+            }
+
             int moveFrom = move.From;
             int moveTo = move.To;
 
@@ -452,6 +554,8 @@ namespace Lizard.Logic.Core
         /// </summary>
         public void MakeNullMove()
         {
+            GuardState(nameof(MakeNullMove));
+
             //  Copy everything except the pointer to the accumulator, which should never change.
             Unsafe.CopyBlock(NextState, State, (uint)StateInfo.StateCopySize);
 
@@ -483,6 +587,11 @@ namespace Lizard.Logic.Core
         /// </summary>
         public void UnmakeNullMove()
         {
+            if (State <= StartingState || State >= EndState || (uint)ToMove > Color.Black)
+            {
+                ThrowCorrupted(nameof(UnmakeNullMove), "nothing to unmake");
+            }
+
             State--;
 
             ToMove = Not(ToMove);
@@ -675,8 +784,23 @@ namespace Lizard.Logic.Core
         /// <summary>
         /// Returns true if the move <paramref name="move"/> is legal in the current position.
         /// </summary>
-        [MethodImpl(Inline)] 
-        public bool IsLegal(in Move move) => IsLegal(move, State->KingSquares[ToMove], State->KingSquares[Not(ToMove)], State->BlockingPieces[ToMove]);
+        [MethodImpl(Inline)]
+        public bool IsLegal(in Move move)
+        {
+            //  The search calls this for every move it considers, and a player crash report had an access violation
+            //  here (InDoubleCheck reading State->Checkers through a bad State pointer). Check the pointer and the
+            //  king squares before anything is read through them.
+            GuardState(nameof(IsLegal));
+
+            int ourKing = State->KingSquares[ToMove];
+            int theirKing = State->KingSquares[Not(ToMove)];
+            if ((uint)ourKing >= 64 || (uint)theirKing >= 64)
+            {
+                ThrowBadKings(nameof(IsLegal), ourKing, theirKing);
+            }
+
+            return IsLegal(move, ourKing, theirKing, State->BlockingPieces[ToMove]);
+        }
 
         /// <summary>
         /// Returns true if the move <paramref name="move"/> is legal given the current position.

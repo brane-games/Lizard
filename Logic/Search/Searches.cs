@@ -46,6 +46,10 @@ namespace Lizard.Logic.Search
             bool isRoot = typeof(NodeType) == typeof(RootNode);
             bool isPV = typeof(NodeType) != typeof(NonPVNode);
 
+            //  Before anything below reads through pos.State. A bad State pointer would otherwise be an
+            //  access violation, which kills the process; this makes it an exception the search thread recovers from.
+            pos.GuardNode(nameof(Negamax));
+
             //  At depth 0, we go into a Quiescence search, which verifies that the evaluation at this depth is reasonable
             //  by checking all of the available captures after the last move (in depth 1).
             if (depth <= 0)
@@ -747,6 +751,9 @@ namespace Lizard.Logic.Search
         public static int QSearch<NodeType>(Position pos, SearchStackEntry* ss, int alpha, int beta, int depth) where NodeType : SearchNodeType
         {
             bool isPV = typeof(NodeType) != typeof(NonPVNode);
+
+            //  See Negamax.
+            pos.GuardNode(nameof(QSearch));
 
             if (alpha < ScoreDraw && Cuckoo.HasCycle(pos, ss->Ply))
             {

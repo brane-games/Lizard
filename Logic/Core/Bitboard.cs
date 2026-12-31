@@ -84,6 +84,14 @@ namespace Lizard.Logic.Core
         /// </summary>
         public void AddPiece(int idx, int pc, int pt)
         {
+            //  Pieces, Colors and PieceTypes are fixed buffers, which are not bounds checked. An index out of range
+            //  writes into whatever follows the array, which for Position.bb includes the Position's own State
+            //  pointer. Fail with a catchable exception instead of corrupting it.
+            if ((uint)idx >= 64 || (uint)pc > Color.Black || (uint)pt > Piece.King)
+            {
+                EngineStateCorruptedException.ThrowPiece("Bitboard.AddPiece", idx, pc, pt);
+            }
+
             PieceTypes[idx] = pt;
 
             Assert((Colors[pc] & SquareBB[idx]) == 0, $"{ColorToString(pc)} already has a piece on the square {IndexToString(idx)}");
@@ -100,6 +108,12 @@ namespace Lizard.Logic.Core
         /// </summary>
         public void RemovePiece(int idx, int pc, int pt)
         {
+            //  See AddPiece.
+            if ((uint)idx >= 64 || (uint)pc > Color.Black || (uint)pt > Piece.King)
+            {
+                EngineStateCorruptedException.ThrowPiece("Bitboard.RemovePiece", idx, pc, pt);
+            }
+
             PieceTypes[idx] = Piece.None;
 
             Assert((Colors[pc] & SquareBB[idx]) != 0, $"{ColorToString(pc)} doesn't have a piece to remove on the square {IndexToString(idx)}");

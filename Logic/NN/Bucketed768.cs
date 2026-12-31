@@ -463,13 +463,20 @@ namespace Lizard.Logic.NN
                     {
                         StateInfo* prev = curr;
                         curr++;
+                        //  This used to swallow exceptions, which left the accumulator half updated (so every
+                        //  evaluation after it was wrong) and could never catch the access violations it was
+                        //  presumably added for. It now rethrows, so the search thread abandons the search and
+                        //  recovers (SearchThread.RecoverFromSearchFailure).
+                        //
+                        //  Keep the try block, though: removing it changes how the JIT compiles this loop and
+                        //  made the whole engine about 1.8x slower in the bench (same node count, twice the CPU time).
                         try
                         {
                             UpdateSingle(prev->Accumulator, curr->Accumulator, perspective);
                         }
-                        catch (Exception e)
+                        catch
                         {
-
+                            throw;
                         }
                     }
                 }

@@ -89,8 +89,23 @@ namespace Lizard.Logic.Threads
 
         /// <summary>
         /// A unique copy of the root position for the search.
+        /// <para></para>
+        /// Not readonly only so that <see cref="RecoverFromSearchFailure"/> can replace it if its own pointers were overwritten.
         /// </summary>
-        public readonly Position RootPosition;
+        public Position RootPosition;
+
+        /// <summary>
+        /// The FEN that the current (or last) search started from, set by <see cref="SearchThreadPool.StartSearch(Position, ref SearchInformation, ThreadSetup)"/>.
+        /// Used to report where a failed search came from.
+        /// </summary>
+        public string RootFEN;
+
+        /// <summary>
+        /// Copies of <see cref="RootPosition"/>'s state and accumulator block pointers, kept in this object rather than
+        /// the Position so that an overrun inside the Position can't overwrite both.
+        /// </summary>
+        private StateInfo* _rootStateBlock;
+        private Accumulator* _rootAccumulatorBlock;
 
         /// <summary>
         /// A unique list of unique RootMoves (scored moves from the starting position) that this thread can search.
@@ -149,6 +164,8 @@ namespace Lizard.Logic.Threads
 
             //  Each thread its own position object, which lasts the entire lifetime of the thread.
             RootPosition = new Position(InitialFEN, true, this);
+            _rootStateBlock = RootPosition.StartingState;
+            _rootAccumulatorBlock = RootPosition.AccumulatorBlock;
 
             _SysThread = new Thread(ThreadInit);
 
@@ -285,13 +302,22 @@ namespace Lizard.Logic.Threads
 
                 Monitor.Exit(_Mutex);
 
-                if (IsMain)
+                //  This is a plain foreground thread, so an exception escaping here would terminate the whole
+                //  process (and the game hosting it). Contain it, put the pool back in order, and report it.
+                try
                 {
-                    MainThreadSearch();
+                    if (IsMain)
+                    {
+                        MainThreadSearch();
+                    }
+                    else
+                    {
+                        Search();
+                    }
                 }
-                else
+                catch (Exception ex)
                 {
-                    Search();
+                    RecoverFromSearchFailure(ex);
                 }
             }
         }
@@ -354,6 +380,131 @@ namespace Lizard.Logic.Threads
                 (ss + i)->ContinuationHistory = History.Continuations[0][0][0, 0, 0];
             }
 
+            try
+            {
+                IterativeDeepening(ss);
+            }
+            catch (Exception ex)
+            {
+                //  The search stack is only valid inside this method, so this is the last chance to record
+                //  the line that led to the failure. IdleLoop does the actual recovery.
+                AnnotateFailure(ex, ss);
+                throw;
+            }
+            finally
+            {
+                for (int i = -10; i < MaxSearchStackPly; i++)
+                {
+                    NativeMemory.AlignedFree((ss + i)->PV);
+                    (ss + i)->PV = null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Adds the root FEN, the moves from the root to where the search failed, and the search state to
+        /// <paramref name="ex"/>, so a failure seen in a player's game can be replayed exactly.
+        /// Never throws: it runs while another exception is already propagating.
+        /// </summary>
+        private void AnnotateFailure(Exception ex, SearchStackEntry* ss)
+        {
+            try
+            {
+                string line = "?";
+                long depth = RootPosition.StateDepth;
+                if (depth >= 0 && depth < MaxSearchStackPly)
+                {
+                    var sb = new System.Text.StringBuilder();
+                    for (int i = 0; i < depth; i++)
+                    {
+                        Move m = (ss + i)->CurrentMove;
+                        sb.Append(i == 0 ? "" : " ").Append(m.IsNull() ? "0000" : m.ToString());
+                    }
+                    line = sb.ToString();
+                }
+
+                string context = $"rootDepth={RootDepth}; selDepth={SelDepth}; pvIndex={PVIndex}; multiPV={SearchOptions.MultiPV}; " +
+                                 $"rootMoves={RootMoves?.Count ?? 0}; nodes={Nodes}; thread={ThreadIdx}; stateDepth={depth}";
+
+                ex.Data["RootFen"] = RootFEN;
+                ex.Data["Line"] = line;
+                ex.Data["SearchContext"] = context;
+
+                if (ex is EngineStateCorruptedException guard)
+                {
+                    guard.RootFen = RootFEN;
+                    guard.Line = line;
+                    guard.SearchContext = context;
+                }
+            }
+            catch
+            {
+                //  Best effort only.
+            }
+        }
+
+        /// <summary>
+        /// Puts the pool back into a state where the next <see cref="SearchThreadPool.StartSearch(Position, ref SearchInformation)"/>
+        /// works normally after a search threw, and reports the failure through <see cref="SearchThreadPool.OnSearchError"/>.
+        /// <para></para>
+        /// Recovery is cheap because every search starts from scratch anyway: StartSearch reloads the root FEN into
+        /// <see cref="RootPosition"/> (resetting its state stack and accumulators), and Search resets the NNUE bucket cache.
+        /// The one thing that is not reset is the Position's own pointers, so those are checked here.
+        /// </summary>
+        private void RecoverFromSearchFailure(Exception ex)
+        {
+            try
+            {
+                AssocPool.StopThreads = true;
+
+                if (IsMain)
+                {
+                    //  Let any helper threads unwind first, as MainThreadSearch would have.
+                    AssocPool.WaitForSearchFinished();
+                }
+
+                if (!RootPosition.StateBlockIntact(_rootStateBlock, _rootAccumulatorBlock))
+                {
+                    //  Something overwrote the Position's own pointers, so it can't be reused, and its finalizer
+                    //  would pass those garbage pointers to AlignedFree. Abandon it (leaking its blocks) and start over.
+                    GC.SuppressFinalize(RootPosition);
+                    RootPosition = new Position(InitialFEN, true, this);
+                    _rootStateBlock = RootPosition.StartingState;
+                    _rootAccumulatorBlock = RootPosition.AccumulatorBlock;
+                    ex.Data["RootPositionReplaced"] = true;
+                }
+
+                if (IsMain)
+                {
+                    AssocPool.SharedInfo.TimeManager?.ResetTimer();
+                    AssocPool.SharedInfo.SearchActive = false;
+
+                    if (AssocPool.Blocker.ParticipantCount == 2)
+                    {
+                        AssocPool.Blocker.SignalAndWait(1);
+                    }
+                }
+            }
+            catch
+            {
+                //  Recovery must not throw out of IdleLoop, that would end the thread for good.
+            }
+
+            try
+            {
+                AssocPool.OnSearchError?.Invoke(ex);
+            }
+            catch
+            {
+                //  A failing handler is the caller's problem, not a reason to lose the search thread.
+            }
+        }
+
+        /// <summary>
+        /// The body of <see cref="Search"/>, which owns the search stack and frees it.
+        /// </summary>
+        private void IterativeDeepening(SearchStackEntry* ss)
+        {
             Bucketed768.ResetCaches(this);
 
             for (int sq = 0; sq < SquareNB; sq++)
@@ -462,11 +613,7 @@ namespace Lizard.Logic.Threads
                     //  so that the move we send is based on an entire depth being searched instead of only a portion of it.
                     RootMoves[0] = lastBestRootMove;
 
-                    for (int i = -10; i < MaxSearchStackPly; i++)
-                    {
-                        NativeMemory.AlignedFree((ss + i)->PV);
-                    }
-
+                    //  The search stack's PV buffers are freed by Search().
                     return;
                 }
 
@@ -520,10 +667,7 @@ namespace Lizard.Logic.Threads
                 AssocPool.StopThreads = true;
             }
 
-            for (int i = -10; i < MaxSearchStackPly; i++)
-            {
-                NativeMemory.AlignedFree((ss + i)->PV);
-            }
+            //  The search stack's PV buffers are freed by Search().
         }
 
         private static ReadOnlySpan<double> StabilityCoefficients => [2.2, 1.6, 1.4, 1.1, 1, 0.95, 0.9];

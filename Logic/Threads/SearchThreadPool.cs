@@ -35,6 +35,15 @@
 
         public Barrier Blocker;
 
+        /// <summary>
+        /// Called on the search thread when a search threw and was abandoned, after the pool has been put back into
+        /// an idle state (so <see cref="StartSearch(Position, ref SearchInformation)"/> works again). The exception's
+        /// Data has "RootFen", "Line" and "SearchContext" entries, and guard failures are <see cref="EngineStateCorruptedException"/>s.
+        /// <para></para>
+        /// Keep handlers short and non-blocking: the search thread is still finishing its recovery when this runs.
+        /// </summary>
+        public Action<Exception> OnSearchError;
+
         static SearchThreadPool()
         {
             GlobalSearchPool = new SearchThreadPool(SearchOptions.Threads);
@@ -141,6 +150,7 @@
                     td.RootMoves = td.RootMoves.Where(x => setup.UCISearchMoves.Contains(x.Move)).ToList();
                 }
 
+                td.RootFEN = rootFEN;
                 td.RootPosition.LoadFromFEN(rootFEN);
 
                 Assert(td.RootPosition.Owner == td,
