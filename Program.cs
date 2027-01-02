@@ -37,6 +37,7 @@ namespace Lizard
             }
 
             InitializeAll();
+            StartParentWatcher();
 
             p = new Position(owner: GlobalSearchPool.MainThread);
             info = new SearchInformation(p);
@@ -47,7 +48,8 @@ namespace Lizard
         /// <summary>
         /// "--parent-pid N" (anywhere in the arguments) makes the engine exit as soon as process N does. A game that runs
         /// Lizard as a child process passes its own id, so the engine can never outlive it, even if the game is killed
-        /// before it can close the engine's input (which the engine also exits on). Returns the remaining arguments.
+        /// before it can close the engine's input (which the engine also exits on). Returns the remaining arguments;
+        /// the watching starts in <see cref="StartParentWatcher"/>.
         /// </summary>
         private static string[] HandleParentProcessArgument(string[] args)
         {
@@ -57,30 +59,77 @@ namespace Lizard
                 return args;
             }
 
-            int parentId = 0;
-            if (i + 1 >= args.Length || !int.TryParse(args[i + 1], out parentId))
+            if (i + 1 >= args.Length || !int.TryParse(args[i + 1], out _parentProcessId) || _parentProcessId <= 0)
             {
                 Console.Error.WriteLine("--parent-pid needs a process id");
                 Environment.Exit(2);
             }
 
-            System.Diagnostics.Process parent;
-            try
+            return args.Where((_, index) => index != i && index != i + 1).ToArray();
+        }
+
+        private static int _parentProcessId;
+
+        [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "getppid")]
+        private static extern int GetParentProcessIdUnix();
+
+        /// <summary>
+        /// Watches the --parent-pid process and exits when it is gone. Started only once the runtime and console are
+        /// initialised: on macOS, watching through System.Diagnostics.Process while Console was still initialising
+        /// crashed the engine at startup with an access violation about one launch in 25.
+        /// <para></para>
+        /// On Linux and macOS this doesn't use Process at all: the parent is the process that started the engine, so
+        /// when it dies the engine is handed to another parent and getppid() changes. On Windows it waits on the
+        /// parent's process handle.
+        /// </summary>
+        private static void StartParentWatcher()
+        {
+            int parentId = _parentProcessId;
+            if (parentId <= 0)
             {
-                parent = System.Diagnostics.Process.GetProcessById(parentId);
+                return;
             }
-            catch (ArgumentException)
+
+            Action watch;
+            if (OperatingSystem.IsWindows())
             {
-                //  Already gone.
-                Environment.Exit(0);
-                return args;
+                System.Diagnostics.Process parent;
+                try
+                {
+                    parent = System.Diagnostics.Process.GetProcessById(parentId);
+                }
+                catch (ArgumentException)
+                {
+                    //  Already gone.
+                    Environment.Exit(0);
+                    return;
+                }
+
+                watch = () => parent.WaitForExit();
+            }
+            else
+            {
+                if (GetParentProcessIdUnix() != parentId)
+                {
+                    //  Not started by that process, or it is already gone.
+                    Environment.Exit(0);
+                    return;
+                }
+
+                watch = () =>
+                {
+                    while (GetParentProcessIdUnix() == parentId)
+                    {
+                        Thread.Sleep(250);
+                    }
+                };
             }
 
             var watcher = new Thread(() =>
             {
                 try
                 {
-                    parent.WaitForExit();
+                    watch();
                 }
                 catch
                 {
@@ -93,8 +142,6 @@ namespace Lizard
             watcher.IsBackground = true;
             watcher.Name = "Parent process watcher";
             watcher.Start();
-
-            return args.Where((_, index) => index != i && index != i + 1).ToArray();
         }
 
         public static void InitializeAll()
