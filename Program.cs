@@ -15,6 +15,8 @@ namespace Lizard
 
         public static void Main(string[] args)
         {
+            args = HandleParentProcessArgument(args);
+
             if (args.Length != 0)
             {
                 if (args[0] == "bench")
@@ -40,6 +42,59 @@ namespace Lizard
             info = new SearchInformation(p);
 
             DoInputLoop();
+        }
+
+        /// <summary>
+        /// "--parent-pid N" (anywhere in the arguments) makes the engine exit as soon as process N does. A game that runs
+        /// Lizard as a child process passes its own id, so the engine can never outlive it, even if the game is killed
+        /// before it can close the engine's input (which the engine also exits on). Returns the remaining arguments.
+        /// </summary>
+        private static string[] HandleParentProcessArgument(string[] args)
+        {
+            int i = Array.IndexOf(args, "--parent-pid");
+            if (i < 0)
+            {
+                return args;
+            }
+
+            int parentId = 0;
+            if (i + 1 >= args.Length || !int.TryParse(args[i + 1], out parentId))
+            {
+                Console.Error.WriteLine("--parent-pid needs a process id");
+                Environment.Exit(2);
+            }
+
+            System.Diagnostics.Process parent;
+            try
+            {
+                parent = System.Diagnostics.Process.GetProcessById(parentId);
+            }
+            catch (ArgumentException)
+            {
+                //  Already gone.
+                Environment.Exit(0);
+                return args;
+            }
+
+            var watcher = new Thread(() =>
+            {
+                try
+                {
+                    parent.WaitForExit();
+                }
+                catch
+                {
+                    //  If the parent can't be watched, stdin EOF is still there to end the engine.
+                    return;
+                }
+
+                Environment.Exit(0);
+            });
+            watcher.IsBackground = true;
+            watcher.Name = "Parent process watcher";
+            watcher.Start();
+
+            return args.Where((_, index) => index != i && index != i + 1).ToArray();
         }
 
         public static void InitializeAll()
@@ -88,7 +143,14 @@ namespace Lizard
             while (true)
             {
                 string input = Console.ReadLine();
-                if (input == null || input.Length == 0)
+                if (input == null)
+                {
+                    //  End of input: whatever was driving the engine has closed the pipe or died. ReadLine keeps
+                    //  returning null from here on, so carrying on would spin a core at 100% forever.
+                    Environment.Exit(0);
+                }
+
+                if (input.Length == 0)
                 {
                     continue;
                 }

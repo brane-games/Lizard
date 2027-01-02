@@ -95,7 +95,15 @@ namespace Lizard.Logic.UCI
         private static string[] ReceiveString(out string cmd)
         {
             string input = Console.ReadLine();
-            if (input == null || input.Length == 0)
+            if (input == null)
+            {
+                //  End of input: the GUI (or the game running this as a child process) closed the pipe or died.
+                //  ReadLine keeps returning null from here on, so carrying on would spin a core at 100% forever.
+                LogString("[INFO]: Input closed, exiting");
+                Environment.Exit(0);
+            }
+
+            if (input.Length == 0)
             {
                 cmd = ":(";
                 return Array.Empty<string>();
